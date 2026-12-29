@@ -6,7 +6,7 @@ services:
     user: "${PUID:-99}:${PGID:-100}"
     networks: [local]
     ports:
-      - "${LLM_ADMIN_IP:?set LAN IPv4}:8644:8644"
+      - "${LLM_ADMIN_IP:?set LAN IPv4}:10012:8644"
     volumes:
       - /mnt/user/appdata/llm_service:/state
       - /mnt/user/appdata/llm_service-private:/private
