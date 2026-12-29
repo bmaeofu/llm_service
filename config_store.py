@@ -171,8 +171,23 @@ class Store:
                     _initialize(db, cipher)
                 revision, config, secrets, _ = _load(db, cipher)
                 routes = compile_routes(config, secrets) if revision else None
-        except (sqlite3.Error, OSError, ValueError):
-            raise StorageError(_RESTORE) from None
+        except FileNotFoundError as exc:
+            if exc.filename == str(self._key):
+                raise StorageError(f'Missing {self._key}. {_RESTORE}') from None
+            raise StorageError(f'Missing storage path: {exc.filename}') from None
+        except OSError as exc:
+            raise StorageError(
+                f'{exc.filename or state}: {exc.strerror}. Check mount and PUID/PGID permissions.'
+            ) from None
+        except sqlite3.Error as exc:
+            code = getattr(exc, 'sqlite_errorname', 'SQLite error')
+            if code.startswith(('SQLITE_CORRUPT', 'SQLITE_NOTADB')):
+                raise StorageError(f'{self._path}: {code}. {_RESTORE}') from None
+            raise StorageError(
+                f'{self._path}: {code}. Check directory and database permissions, free space and locking.'
+            ) from None
+        except ValueError:
+            raise StorageError('Stored routing configuration is invalid.') from None
         self._current = (revision, routes), config
 
     def snapshot(self) -> tuple[int, Routes | None]:

@@ -240,6 +240,21 @@ def test_concurrent_save_from_same_revision_only_publishes_one(client, store, tm
     assert Store(tmp_path / 'state', tmp_path / 'private').snapshot()[0] == 1
 
 
+@pytest.mark.parametrize('location', ['private', 'state'])
+def test_startup_identifies_inaccessible_storage_without_suggesting_restore(tmp_path, monkeypatch, location):
+    def denied(*args, **kwargs):
+        if location == 'private':
+            raise PermissionError(13, 'Permission denied', str(tmp_path / 'private' / 'master.key'))
+        raise sqlite3.OperationalError('unable to open database file')
+
+    monkeypatch.setattr(os if location == 'private' else sqlite3,
+                        'open' if location == 'private' else 'connect', denied)
+    with pytest.raises(RuntimeError) as error:
+        Store(tmp_path / 'state', tmp_path / 'private')
+    assert str(tmp_path / location) in str(error.value)
+    assert 'restore' not in str(error.value)
+
+
 def test_local_only_wrong_key_must_not_reset_registry(client, tmp_path):
     config = _draft(client)['config']
     for provider in config['providers']:
