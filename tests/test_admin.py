@@ -12,8 +12,7 @@ from config_store import Store
 
 
 IP = '192.168.178.9'
-CIDR = '192.168.178.0/24'
-ORIGIN = f'https://{IP}:10012'
+ORIGIN = f'http://{IP}:10012'
 PASSWORD = 'Passwort-für-die-Tests'
 SECRET = 'SENTINEL-provider-secret-12345'
 
@@ -29,7 +28,7 @@ def _client(app, peer='192.168.178.15', origin=ORIGIN):
 
 @pytest.fixture
 def client(store):
-    with _client(admin.create_admin(store, IP, CIDR, PASSWORD)) as client:
+    with _client(admin.create_admin(store, PASSWORD)) as client:
         yield client
 
 
@@ -50,7 +49,8 @@ def test_isolated_and_session_protected(client, monkeypatch):
     assert "script-src 'self'" in denied.headers['content-security-policy']
     assert client.put('/api/config', json={}).status_code == 401
     cookie = _login(client).lower()
-    for flag in ('secure', 'httponly', 'samesite=strict', 'path=/', 'max-age=28800'):
+    assert 'secure' not in cookie and not cookie.startswith('__host-')
+    for flag in ('httponly', 'samesite=strict', 'path=/', 'max-age=28800'):
         assert flag in cookie
     assert client.get('/api/config').status_code == 200
     old = dict(client.cookies)
@@ -71,32 +71,31 @@ def test_public_shell_and_assets_only(client):
     assert client.get('/config_store.py').status_code == 404
 
 
-def test_peer_host_origin_and_json_required(client, store):
+def test_same_origin_and_json_required(client):
     login = '/api/login'
     body = {'password': PASSWORD}
-    for headers in ({'Host': 'other:10012'}, {'Origin': 'http://192.168.178.9:10012'}, {'Origin': 'null'}):
+    for headers in ({'Host': 'other:10012'}, {'Origin': 'http://other:10012'}, {'Origin': 'null'}):
         assert client.post(login, headers=headers, json=body).status_code == 403
-    with _client(client.app, '10.0.0.1') as outsider:
-        assert outsider.post(login, headers={'X-Forwarded-For': IP}, json=body).status_code == 403
     assert client.post(login, data=body).status_code == 415
     _login(client)
     del client.headers['origin']
     assert client.put('/api/config', json={}).status_code == 403
     assert client.post('/api/logout', json={}).status_code == 403
     assert client.post(login, json=body).status_code == 403
-    local = admin.create_admin(store, '127.0.0.1', '127.0.0.0/8', PASSWORD)
-    with _client(local, '172.17.0.1', 'https://127.0.0.1:10012') as nat:
-        _login(nat)
-        assert nat.get('/api/config', headers={'Host': 'localhost:10012'}).status_code == 403
 
 
-@pytest.mark.parametrize('ip,cidr,password', [
-    ('0.0.0.0', CIDR, PASSWORD), ('203.0.113.1', CIDR, PASSWORD), (IP, '0.0.0.0/0', PASSWORD),
-    (IP, CIDR, 'short'), (IP, CIDR, ' ' * 16),
-])
-def test_unsafe_admin_settings_rejected(store, ip, cidr, password):
+@pytest.mark.parametrize('peer,origin', [('10.0.0.1', ORIGIN), ('172.17.0.1', 'http://unraid:10012')])
+def test_http_login_without_subnet_filter(client, peer, origin):
+    with _client(client.app, peer, origin) as browser:
+        assert browser.get('/api/config').status_code == 401
+        _login(browser)
+        assert browser.get('/api/config').status_code == 200
+
+
+@pytest.mark.parametrize('password', ['short', ' ' * 16])
+def test_unsafe_admin_password_rejected(store, password):
     with pytest.raises(ValueError):
-        admin.create_admin(store, ip, cidr, password)
+        admin.create_admin(store, password)
 
 
 def test_failed_login_window_per_peer(client, monkeypatch):
@@ -231,7 +230,7 @@ def test_disabled_secret_retained_then_deleted(client, store, tmp_path):
 def test_concurrent_save_from_same_revision_only_publishes_one(client, store, tmp_path):
     payload = _draft(client)
     other = Store(tmp_path / 'state', tmp_path / 'private')
-    with _client(admin.create_admin(other, IP, CIDR, PASSWORD)) as second, ThreadPoolExecutor(2) as pool:
+    with _client(admin.create_admin(other, PASSWORD)) as second, ThreadPoolExecutor(2) as pool:
         _login(second)
         def save(target):
             return target.put('/api/config', json=payload).status_code

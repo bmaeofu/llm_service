@@ -1,6 +1,5 @@
-"""Private HTTPS application. Never mount this on the inference listener."""
+"""LAN administration. Never mount this on the inference listener."""
 from collections import deque
-from ipaddress import IPv4Address, IPv4Network
 from pathlib import Path
 from secrets import compare_digest, token_urlsafe
 from time import monotonic
@@ -14,8 +13,7 @@ from config_store import Apply, Conflict, FieldError, StorageError, Store
 
 
 _STATIC = Path(__file__).with_name('admin_static')
-_PRIVATE = tuple(map(IPv4Network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
-_COOKIE = '__Host-llm-admin'
+_COOKIE = 'llm-admin'
 _LIFETIME = 8 * 3600
 _HEADERS = {
     'Cache-Control': 'no-store',
@@ -53,35 +51,19 @@ def _invalid(exc):
     return _error(422, details)
 
 
-def create_admin(store: Store, ip: str, cidr: str, password: str) -> FastAPI:
-    address, subnet = IPv4Address(ip), IPv4Network(cidr)
-    loopback = ip == '127.0.0.1'
-    if not loopback and not any(address in network for network in _PRIVATE):
-        raise ValueError('LLM_ADMIN_IP muss eine private LAN-Adresse oder 127.0.0.1 sein.')
-    if not any(subnet.subnet_of(network) for network in _PRIVATE) and not (loopback and subnet.is_loopback):
-        raise ValueError('LLM_ADMIN_CIDR muss ein privates Netz sein.')
+def create_admin(store: Store, password: str) -> FastAPI:
     if len(password.strip()) < 16:
         raise ValueError('LLM_ADMIN_PASSWORD muss mindestens 16 Zeichen enthalten.')
     expected_password = password.encode()
-    host = f'{ip}:10012'
-    origin = f'https://{host}'
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
     # Only the event loop accesses these maps. Blocking SQLite writes use the worker pool.
     sessions: dict[str, float] = {}
     failures: dict[str, deque[float]] = {}
 
     def reject(request: Request):
-        if request.scope['scheme'] != 'https' or request.headers.getlist('host') != [host] or not request.client:
-            return _error(403, 'Zugriff verweigert.')
-        if not loopback:
-            try:
-                allowed = IPv4Address(request.client.host) in subnet
-            except ValueError:
-                allowed = False
-            if not allowed:
-                return _error(403, 'Zugriff verweigert.')
         if request.method not in ('GET', 'HEAD'):
-            if request.headers.getlist('origin') != [origin]:
+            hosts = request.headers.getlist('host')
+            if len(hosts) != 1 or request.headers.getlist('origin') != [f'http://{hosts[0]}']:
                 return _error(403, 'Ursprung nicht zulässig.')
             types = request.headers.getlist('content-type')
             if len(types) != 1 or types[0].partition(';')[0].strip().lower() != 'application/json':
@@ -123,14 +105,14 @@ def create_admin(store: Store, ip: str, cidr: str, password: str) -> FastAPI:
         token = token_urlsafe(32)
         sessions[token] = now + _LIFETIME
         response = JSONResponse({'ok': True})
-        response.set_cookie(_COOKIE, token, max_age=_LIFETIME, secure=True, httponly=True, samesite='strict', path='/')
+        response.set_cookie(_COOKIE, token, max_age=_LIFETIME, httponly=True, samesite='strict', path='/api')
         return response
 
     @app.post('/api/logout')
     async def logout(request: Request, body: Logout):
         sessions.pop(request.cookies[_COOKIE], None)
         response = JSONResponse({'ok': True})
-        response.delete_cookie(_COOKIE, secure=True, httponly=True, samesite='strict', path='/')
+        response.delete_cookie(_COOKIE, httponly=True, samesite='strict', path='/api')
         return response
 
     @app.get('/api/config')

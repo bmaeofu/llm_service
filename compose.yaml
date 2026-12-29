@@ -12,8 +12,6 @@ services:
       - /mnt/user/appdata/llm_service-private:/private
     environment:
       LLM_BUDGET_DB: /state/budgets.sqlite
-      LLM_ADMIN_IP: ${LLM_ADMIN_IP:?set LAN IPv4}
-      LLM_ADMIN_CIDR: ${LLM_ADMIN_CIDR:-192.168.178.0/24}
       LLM_ADMIN_PASSWORD: ${LLM_ADMIN_PASSWORD:?set admin password}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8643/health', timeout=3)"]
