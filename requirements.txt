@@ -1,0 +1,4 @@
+fastapi>=0.115,<0.142
+httpx>=0.27,<1
+uvicorn>=0.30,<1
+movie-metadata @ git+https://github.com/bmaeofu/movie_nfo_lib.git@v1.2.19
