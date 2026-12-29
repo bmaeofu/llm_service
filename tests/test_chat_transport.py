@@ -1,3 +1,4 @@
+import asyncio
 import json
 from functools import partial
 from pathlib import Path
@@ -41,6 +42,90 @@ class ChatTransportTests(IsolatedAsyncioTestCase):
 
         self.enterContext(patch.object(httpx, 'AsyncClient', partial(httpx.AsyncClient, transport=httpx.MockTransport(handler))))
 
+    async def test_distinct_credential_failover_and_usage(self):
+        settings = Settings(base_url='https://keys.test', model='actual', credentials=('a', 'b', 'c'),
+                            projects=('x', 'y', 'z'), rpm=1, tpm=3000)
+        self.replies = [httpx.Response(401, text='private'), httpx.Response(429, headers={'Retry-After': '60'}),
+                        httpx.Response(200, json={'choices': [{'message': {'content': 'ok'}, 'finish_reason': 'length'}],
+                                                  'usage': {'total_tokens': 9}})]
+        response = await complete(ASK, settings)
+        self.assertEqual([r.headers['Authorization'] for r in self.requests], ['Bearer a', 'Bearer b', 'Bearer c'])
+        data = json.loads(response.body)
+        self.assertEqual(data['model'], 'actual')
+        self.assertEqual(data['choices'][0]['finish_reason'], 'length')
+        self.assertIn('TPM=2991', settings.budget.remaining(2))
+        self.assertIn('RPM=1', settings.budget.remaining(0))
+        self.replies = [httpx.Response(503, text='private')]
+        failed = await complete(ASK, settings)
+        self.assertEqual(failed.status_code, 503)
+        self.assertNotIn(b'private', failed.body)
+        self.assertEqual(len(self.requests), 4)
+        self.assertEqual(self.requests[-1].headers['Authorization'], 'Bearer a')
+
+    async def test_network_and_service_errors_rotate_before_stream(self):
+        settings = Settings(base_url='https://keys.test', model='actual', credentials=('a', 'b', 'c'),
+                            projects=('x', 'y', 'z'), rpm=1)
+        self.replies = [httpx.ConnectError('private'), httpx.Response(503, text='private'),
+                        httpx.Response(200, json={**ANSWER, 'model': 'resolved'})]
+        parts = await frames(await complete(dict(ASK, stream=True), settings))
+        self.assertEqual(parts[0]['model'], 'resolved')
+        self.assertEqual([r.headers['Authorization'] for r in self.requests], ['Bearer a', 'Bearer b', 'Bearer c'])
+        self.assertIn('RPM=1', settings.budget.remaining(0))
+        self.assertIn('RPM=1', settings.budget.remaining(1))
+        self.assertIn('RPM=0', settings.budget.remaining(2))
+
+    async def test_unsupported_format_never_reaches_provider(self):
+        response = await complete(dict(ASK, response_format={'type': 'xml'}), self.settings)
+        self.assertEqual(response.status_code, 422)
+        self.assertFalse(self.requests)
+        self.assertIn('RPD=1', self.settings.budget.remaining(0))
+
+    async def test_redirect_never_receives_key(self):
+        self.replies = [httpx.Response(307, headers={'location': 'https://other.test/collect'})]
+        response = await complete(ASK, self.settings)
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(len(self.requests), 1)
+
+    async def test_parallel_requests_share_only_project_capacity(self):
+        for projects in (('x', 'y', 'z'), ('x', 'x', 'x'), ('x',)):
+            capacity = len(set(projects))
+            settings = Settings(base_url='https://keys.test', model=str(projects),
+                                credentials=('a', 'b', 'c')[:len(projects)], projects=projects, rpm=1)
+            ready, release = asyncio.Event(), asyncio.Event()
+            seen = set()
+
+            async def block(request):
+                seen.add(request.headers['Authorization'])
+                if len(seen) == capacity:
+                    ready.set()
+                await release.wait()
+                return httpx.Response(200, json=ANSWER)
+
+            client = partial(httpx.AsyncClient, transport=httpx.MockTransport(block))
+            with patch.object(httpx, 'AsyncClient', client):
+                group = asyncio.gather(*(complete(ASK, settings) for _ in range(capacity)))
+                try:
+                    await asyncio.wait_for(ready.wait(), 3)
+                    response = await asyncio.wait_for(complete(ASK, settings), 2)
+                    self.assertEqual(response.status_code, 429)
+                    self.assertEqual(len(seen), capacity)
+                finally:
+                    release.set()
+                    results = await group
+                self.assertTrue(all(result.status_code == 200 for result in results))
+
+    async def test_partial_stream_charged_without_replay(self):
+        settings = Settings(base_url='https://keys.test', model='actual', credentials=('a', 'b'),
+                            projects=('x', 'y'), rpm=1, tpm=3000)
+        self.replies = [httpx.Response(200, text='data: {"choices":[{"delta":{"content":"hi"}}]}\n\n')]
+        response = await complete(dict(ASK, stream=True), settings)
+        self.assertIn('"model": "actual"', await anext(response.body_iterator))
+        await response.body_iterator.aclose()
+        self.assertEqual(len(self.requests), 1)
+        self.assertIn('RPM=0', settings.budget.remaining(0))
+        charged = (len(self.requests[0].content) + len('hi')) // 3
+        self.assertIn(f'TPM={3000 - charged}', settings.budget.remaining(0))
+
     async def test_server_options_and_independent_retry_budgets(self):
         self.replies = [httpx.Response(400, text='server-key'), httpx.ReadTimeout('secret'),
                         httpx.Response(200, json={**ANSWER, 'usage': {'total_tokens': 7}})]
@@ -73,7 +158,7 @@ class ChatTransportTests(IsolatedAsyncioTestCase):
         self.assertEqual(sent['messages'][2], {'role': 'tool', 'tool_name': 'search', 'content': 'results'})
         self.assertEqual(sent['options'], {'num_ctx': 8192, 'temperature': 0.2, 'num_predict': 15})
         self.assertFalse(sent['think'])
-        self.assertEqual(sent['keep_alive'], '5m')
+        self.assertNotIn('keep_alive', sent)
         result = json.loads(response.body)
         tool = result['choices'][0]['message']['tool_calls'][0]
         self.assertTrue(tool['id'])

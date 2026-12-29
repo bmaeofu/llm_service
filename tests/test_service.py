@@ -1,145 +1,292 @@
-import os
+from functools import partial
+import json
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from movie_metadata import llm_provider
+from movie_metadata import llm_client, llm_provider
 from movie_metadata.llm_budget import budget_database
-from movie_metadata.llm_provider import ConfiguredEndpoint, load_configured_endpoints
-
+from movie_metadata.ollama_profiles import Target
+from routing import Key, Task, Step, Params, compile_routes, starter_config, origin
 import service
 
 
 @pytest.fixture
-def client(monkeypatch, tmp_path):
-    monkeypatch.setenv('LLM_BUDGET_DB', str(tmp_path / 'ledger.sqlite'))
-    for key in list(service.os.environ):
-        if key.startswith(('LLM_CHAT_', 'LLM_DECISION_', 'OLLAMA_')):
-            monkeypatch.delenv(key)
-    for prefix, api in [('LLM_DECISION_', 'decisions'), ('LLM_DECISION_FALLBACK_', 'systemone')]:
-        for name, value in {'BASE_URL': 'https://private.test/v1', 'API': api, 'MODEL': 'model-' + api,
-                            'API_KEY': 'private-key', 'API_KEY_1': 'other-key'}.items():
-            monkeypatch.setenv(prefix + name, value)
-    monkeypatch.setenv('LLM_CHAT_MODEL', 'primary')
-    monkeypatch.setenv('LLM_CHAT_BASE_URL', 'https://private.test/v1')
-    monkeypatch.setenv('LLM_CHAT_API_KEY', 'private-key')
-    with budget_database(tmp_path / 'ledger.sqlite'), TestClient(service.app) as client:
+def config():
+    cfg = starter_config()
+    for provider in cfg.providers[:2]:
+        base = origin(provider.endpoints[0].base_url)
+        provider.keys = [Key(ref=k, project=k, name=k, origin=base) for k in ("one", "two")]
+        for model in cfg.models:
+            if model.endpoint in {ep.id for ep in provider.endpoints}:
+                model.key_refs = ["one", "two"]
+    return cfg
+
+
+def bind(cfg):
+    return compile_routes(
+        cfg, {(p.id, k.ref): "private-" + p.id + k.ref for p in cfg.providers for k in p.keys}
+    )
+
+
+@pytest.fixture
+def client(config, tmp_path, monkeypatch):
+    db = tmp_path / "ledger.sqlite"
+    store = SimpleNamespace(routes=bind(config))
+    store.snapshot = lambda: (2, store.routes)
+    monkeypatch.setenv("LLM_BUDGET_DB", str(db))
+    monkeypatch.setattr(service.app.state, "store", store, raising=False)
+    with budget_database(db), TestClient(service.app) as client:
         yield client
 
 
 def test_catalog_and_decision_routes(client, monkeypatch):
-    response = client.get('/v1/config')
-    assert 'private' not in response.text and 'other-key' not in response.text
-    routes = response.json()['decision']
-    assert [r['api'] for r in routes] == ['decisions', 'systemone']
-    def respond(self, text, questions, **kwargs):
-        assert self.api_key_1 == 'other-key'
-        return {'q': {'noul': 0.9 if self.api == 'systemone' else 0.1}}
-    monkeypatch.setattr(ConfiguredEndpoint, 'decisions_batch', respond)
-    for route, expected in zip(routes, [0.1, 0.9]):
-        body = {'id': route['id'], 'input_text': 'film', 'questions': {'q': {'type': 'noul'}}}
-        assert client.post('/v1/decisions', json=body).json()['answers']['q']['noul'] == expected
+    for path in ("config", "models", "tasks", "budgets"):
+        reply = client.get("/v1/" + path)
+        assert reply.status_code == 200 and "private-" not in reply.text and "https://" not in reply.text
+    routes = client.get("/v1/config").json()["decision"]
+    assert [r["api"] for r in routes] == ["decisions", "systemone"]
+    monkeypatch.setattr(llm_client, "request", lambda op: client.get("/v1/" + op).json())
+    assert llm_client.discover().tasks["decision"][0].parallelism == 2
+    for op in ("plot", "preflight", "classify"):
+        assert client.post("/v1/" + op, json={}).status_code == 404
 
 
 def test_key_rotation_and_shared_usage_across_clients(client, monkeypatch):
     attempts = []
 
-    def respond(url, headers, json, timeout):
-        attempts.append(headers['Authorization'])
-        assert url == 'https://private.test/v1/systemone'
-        assert json['state'] == 'film'
+    def respond(url, headers, json, **kwargs):
+        attempts.append(headers["Authorization"])
+        assert url == "https://integrate.api.nvidia.com/v1/systemone"
+        assert json["state"] == "film"
         if len(attempts) == 1:
-            return httpx.Response(429, headers={'Retry-After': '60'})
-        return httpx.Response(200, json={'answers': {'q': {'noul': 0.9}}, 'usage': {'total_tokens': 9}})
+            return httpx.Response(429, headers={"Retry-After": "60"})
+        return httpx.Response(
+            200, json={"answers": {"q": {"type": "noul", "noul": 0.46}}, "usage": {"total_tokens": 9}}
+        )
 
-    monkeypatch.setattr(llm_provider.requests, 'post', respond)
-    key = client.get('/v1/config').json()['decision'][1]['id']
-    body = {'id': key, 'input_text': 'film', 'questions': {'q': {'type': 'noul'}}}
-    assert client.post('/v1/decisions', json=body).json()['answers']['q']['noul'] == 0.9
-    assert attempts == ['Bearer private-key', 'Bearer other-key']
-    sibling = load_configured_endpoints(dict(
-        os.environ, LLM_DECISION_FALLBACK_RPD='1',
-        LLM_DECISION_FALLBACK_API_KEY='other-key', LLM_DECISION_FALLBACK_API_KEY_1='',
-    ))[1]
-    with pytest.raises(RuntimeError, match='daily request limit'):
-        sibling.reserve(1)
-    budgets = client.get('/v1/budgets').json()['budgets']
-    assert any(row['tokens_minute'] == 9 for row in budgets)
+    monkeypatch.setattr(llm_provider.requests, "post", respond)
+    key = client.get("/v1/config").json()["decision"][1]["id"]
+    response = client.post(
+        "/v1/decisions", json={"id": key, "input_text": "film", "questions": {"q": {"type": "noul"}}}
+    )
+    assert response.json()["answers"]["q"]["noul"] == 0.46
+    assert attempts == ["Bearer private-nvidiaone", "Bearer private-nvidiatwo"]
+    assert any(r["tokens_minute"] == 9 for r in client.get("/v1/budgets").json()["budgets"])
 
 
-def test_native_readiness_prefers_loaded_model_and_reuses_probe(client, monkeypatch):
-    monkeypatch.setenv('LLM_CHAT_API', 'ollama')
-    monkeypatch.setenv('LLM_CHAT_FALLBACK_API', 'ollama')
-    monkeypatch.setenv('LLM_CHAT_FALLBACK_MODEL', 'backup')
-    monkeypatch.setenv('LLM_CHAT_FALLBACK_BASE_URL', 'http://local-fallback')
-    monkeypatch.setenv('LLM_CHAT_ORDER', 'fastest')
-    monkeypatch.setattr(service.app.state, 'routes', service.Routes())
+def test_native_readiness_prefers_loaded_model_and_reuses_probe(client, config, monkeypatch):
+    config.tasks[1].steps = config.tasks[2].steps
+    config.options.preference = "fastest"
+    client.app.state.store.routes = bind(config)
     seen = []
 
-    async def ready(client, settings, seconds):
-        seen.append(settings.model)
-        return 'empty' if settings.model == 'primary' else 0.1
+    async def ready(http, route, seconds):
+        seen.append(route.id)
+        return "empty" if not route.fallback else 0.1
 
-    monkeypatch.setattr(service, 'readiness', ready)
-    fallback = client.get('/v1/config').json()['chat'][1]
+    monkeypatch.setattr(service, "readiness", ready)
+    chat = client.get("/v1/config").json()["chat"]
     for _ in range(2):
-        assert client.get('/v1/chat/order').json()['first'] == fallback['id']
-    assert seen == ['primary', 'backup']
+        assert client.get("/v1/chat/order").json()["first"] == chat[1]["id"]
+    assert seen == [r["id"] for r in chat]
 
 
-def test_invalid_decision_role_does_not_opt_in_to_chat(client, monkeypatch):
-    monkeypatch.setenv('LLM_DECISION_API', 'unknown')
-    monkeypatch.setenv('LLM_DECISION_FALLBACK_API', 'unknown')
-    routes = service.Routes().config()
-    assert routes['chat'] and routes['decision_configured'] and not routes['decision']
+def test_chat_purpose_keeps_all_auto_fallbacks(client, config, monkeypatch):
+    chat = config.tasks[1]
+    for key in ("alternate", "another"):
+        config.models.append(config.models[2].model_copy(update={"id": key, "model": "auto"}))
+        chat.steps.append(Step(model_id=key))
+    client.app.state.store.routes = bind(config)
+    monkeypatch.setattr(service.zen_models, "fetch_free_models", lambda *a, **k: ["available"])
+    attempts = []
+
+    async def complete(body, settings, *, target):
+        attempts.append(settings.model)
+        return service.Response(status_code=200 if len(attempts) == 3 else 503)
+
+    monkeypatch.setattr(service.chat_transport, "complete", complete)
+    reply = client.post("/v1/chat/completions", json={"purpose":"chat","messages":[{"role":"user","content":"test"}]})
+    assert reply.status_code == 200 and attempts == ["gemini-3.5-flash-lite","available","available"]
 
 
-def test_same_model_in_two_roles_keeps_distinct_accounts(client, monkeypatch):
-    monkeypatch.setenv('LLM_DECISION_FALLBACK_MODEL', 'model-decisions')
-    monkeypatch.setenv('LLM_DECISION_FALLBACK_API', 'decisions')
-    monkeypatch.setenv('LLM_DECISION_FALLBACK_API_KEY', 'secondary')
-    routes = service.Routes()
-    primary, fallback = routes.decision
-    assert routes.decisions[primary['id']].api_key == 'private-key'
-    assert routes.decisions[fallback['id']].api_key == 'secondary'
+def test_unknown_and_unconfigured(client):
+    body = {"model": "https://untrusted.test", "messages": [{"role": "user", "content": "text"}]}
+    assert client.post("/v1/chat/completions", json=body).status_code == 404
+    for field in ("base_url", "num_ctx", "timeout", "reasoning", "response_format"):
+        reply = client.post("/v1/chat/completions", json=dict(body, **{field: "private-untrusted"}))
+        assert reply.status_code == 422 and "private-untrusted" not in reply.text
+    client.app.state.store.routes = None
+    assert not client.get("/v1/tasks").json()["tasks"]
+    assert client.post("/v1/chat/completions", json=body).status_code == 503
 
 
-def test_epg_fallback_uses_its_own_host_without_primary_secret(client, monkeypatch):
-    monkeypatch.setenv('LLM_ENABLED', 'true')
-    monkeypatch.setenv('LLM_API_KEY', 'epg-only')
-    monkeypatch.setenv('OLLAMA_BASE_URL', 'http://primary')
-    monkeypatch.setenv('OLLAMA_BASE_URL_FALLBACK', 'http://backup')
-    monkeypatch.setenv('OLLAMA_MODEL', 'epg-model')
-    monkeypatch.setattr(service.app.state, 'routes', service.Routes())
-    seen = []
+def test_custom_tasks_and_limits(client, config, monkeypatch):
+    for name, ctx in [("a", 4096), ("b", 8192)]:
+        config.tasks.append(
+            Task(
+                id=name,
+                name=name,
+                kind="chat",
+                steps=[Step(model_id="qwen65")],
+                params=Params(temperature=0.4, max_output_tokens=200, num_ctx=ctx),
+            )
+        )
+    config.tasks.append(Task(id="verify", name="Verify", kind="decision", steps=[Step(model_id="primary")]))
+    client.app.state.store.routes = bind(config)
+    calls, warm = [], []
 
-    async def complete(body, settings):
-        seen.append((settings.base_url, settings.api_key))
-        return service.Response(status_code=503 if len(seen) == 1 else 200)
+    def respond(request):
+        calls.append(json.loads(request.content))
+        return httpx.Response(200, json={"message": {"content": "ok"}, "done": True})
 
-    monkeypatch.setattr(service.chat_transport, 'complete', complete)
-    body = {'model': 'epg', 'messages': [{'role': 'user', 'content': 'classify'}]}
-    assert client.post('/v1/chat/completions', json=body).status_code == 200
-    assert seen == [('http://primary', 'epg-only'), ('http://backup', '')]
+    monkeypatch.setattr(Target, "prepare", lambda target: warm.append(target.num_ctx))
+    monkeypatch.setattr(
+        httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(respond))
+    )
+    messages = [{"role": "user", "content": "original"}]
+    for purpose, options in [("a", {}), ("b", {"temperature": 0, "max_tokens": 200})]:
+        response = client.post(
+            "/v1/chat/completions",
+            json=dict(purpose=purpose, messages=messages, response_format={"type": "json_object"}, **options),
+        )
+        assert response.status_code == 200
+    before = client.get("/v1/budgets").json()
+    response = client.post("/v1/chat/completions", json=dict(purpose="a", messages=messages, max_tokens=201))
+    assert response.status_code == 422 and response.json()["detail"] == {"field": "max_tokens", "limit": 200}
+    assert before == client.get("/v1/budgets").json()
+    assert warm == [4096, 8192]
+    assert [c["options"]["num_ctx"] for c in calls] == warm
+    assert [c["options"]["temperature"] for c in calls] == [0.4, 0]
+    assert all(
+        c["options"]["num_predict"] == 200 and c["messages"] == messages and c["format"] == "json"
+        for c in calls
+    )
+    monkeypatch.setattr(
+        llm_provider.requests,
+        "post",
+        lambda *a, **kw: httpx.Response(200, json={"answers": {"q": {"type": "noul", "noul": "unknown"}}}),
+    )
+    res = client.post(
+        "/v1/decisions", json={"purpose": "verify", "input_text": "abc", "questions": {"q": {"type": "noul"}}}
+    )
+    assert res.json()["answers"]["q"]["noul"] == "unknown"
 
 
-def test_no_unconfigured_hosts_or_secret_leaks(client, monkeypatch):
-    body = {'model': 'https://untrusted.test', 'messages': [{'role': 'user', 'content': 'text'}]}
-    assert client.post('/v1/chat/completions', json=body).status_code == 404
-    body['model'] = client.get('/v1/config').json()['chat'][0]['id']
-    assert client.post('/v1/chat/completions', json=dict(body, base_url='https://untrusted.test')).status_code == 422
-    def fail(operation, payload):
-        raise RuntimeError('private-key')
-    monkeypatch.setattr(service.llm_service, 'handle', fail)
-    response = client.post('/v1/plot', json={})
-    assert response.status_code == 503 and 'private-key' not in response.text
+def test_in_flight_chat_keeps_old_revision(client, config, monkeypatch, tmp_path):
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from config_store import Store, Apply
+
+    store = Store(tmp_path / "config", tmp_path / "private")
+    client.app.state.store = store
+    for provider in config.providers[:2]:
+        provider.keys.clear()
+        provider.enabled = False
+    for model in config.models:
+        model.key_refs.clear()
+    config.tasks[0].enabled = config.tasks[1].enabled = False
+    store.apply(Apply(revision=0, config=config))
+    entered, release = Event(), Event()
+
+    async def complete(body, settings, *, target):
+        if target.server == "host65":
+            entered.set()
+            assert await asyncio.to_thread(release.wait, 5)
+        return service.Response(content=target.server)
+
+    monkeypatch.setattr(service.chat_transport, "complete", complete)
+
+    def ask():
+        return client.post(
+            "/v1/chat/completions",
+            json={"purpose": "regex", "messages": [{"role": "user", "content": "test"}]},
+        ).text
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(ask)
+        try:
+            assert entered.wait(5)
+            changed = config.model_copy(deep=True)
+            changed.tasks[2].steps.reverse()
+            store.apply(Apply(revision=1, config=changed))
+            assert ask() == "host75"
+        finally:
+            release.set()
+        assert first.result() == "host65"
 
 
-@pytest.mark.parametrize('operation', ['classify', 'plot', 'preflight', 'models', 'budgets'])
-def test_shared_operations(client, monkeypatch, operation):
-    monkeypatch.setattr(service.llm_service, 'handle', lambda op, data: {'op': op, 'data': data})
-    if operation in ('models', 'budgets'):
-        response = client.get('/v1/' + operation)
-    else:
-        response = client.post('/v1/' + operation, json={'text': 'A'})
-    assert response.json() == {'op': operation, 'data': {} if operation in ('models', 'budgets') else {'text': 'A'}}
+def test_caller_plot_and_genre_across_real_gateway(client, monkeypatch):
+    from movie_metadata import llm, llm_router
+    from movie_metadata.llm_classification import _decision_assignments
+    from movie_metadata.llm_client import ServiceError
+
+    calls = []
+
+    def request(op, payload=None):
+        response = client.get("/v1/" + op) if payload is None else client.post("/v1/" + op, json=payload)
+        if response.status_code != 200:
+            raise ServiceError(response.status_code, "failed")
+        return response.json()
+
+    def typed(url, json, **kwargs):
+        calls.append(json["model"])
+        questions = json.get("questions", {})
+        if "same_movie" in questions or "same_movie" in json.get("criteria", {}):
+            return httpx.Response(503)
+        return httpx.Response(
+            200, json={"answers": {"dok": {"type": "noul", "noul": 0.46 if "google" in url else 0.89}}}
+        )
+
+    def native(req):
+        body = json.loads(req.content)
+        calls.append(req.url.host)
+        if req.url.host.endswith(".75"):
+            return httpx.Response(503)
+        if len(body["messages"]) > 1:
+            assert body["messages"][0]["content"] == llm._deep_prompt_for_model(body["model"])
+        return httpx.Response(
+            200, json={"done": True, "done_reason": "stop", "message": {"content": "Score: 0.87"}}
+        )
+
+    monkeypatch.setattr(llm_provider.requests, "post", typed)
+    monkeypatch.setattr(Target, "prepare", lambda target: None)
+    monkeypatch.setattr(
+        httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(native))
+    )
+    monkeypatch.setattr(llm_client, "request", request)
+    monkeypatch.setattr(llm_client, "enabled", lambda: True)
+    monkeypatch.setattr(llm, "_remote_preflight", None)
+    monkeypatch.setattr(llm, "SMART_COMPARE_CACHE", {})
+    text = "A woman takes a train across the country to find her long lost brother."
+    assert llm_router.compare_plots(text, text)[0] == 0.87
+    assert (
+        calls
+        == ["gemini-decision-2"] * 2
+        + ["nvidia/nemotron-3.5-decision-8b"] * 2
+        + ["192.168.178.75", "192.168.178.65"] * 2
+    )
+    calls.clear()
+    task = llm_router.ClassificationTask(
+        name="GENRE",
+        choices=["dok"],
+        unknown="unknown",
+        confidence_threshold=0.6,
+        key=str,
+        decision_text=lambda item: item[0],
+        questions=lambda n: {"dok": {"type": "noul", "instructions": "documentary?"}},
+        parse_decisions=lambda answers, n, threshold: _decision_assignments(answers, n, ["dok"], threshold),
+        messages=lambda items: pytest.fail("unexpected chat"),
+        parse_chat=lambda *_: {},
+        make_result=lambda category, reason: category,
+        category=str,
+        load_cache=lambda *_: {},
+        store_cache=lambda *_: None,
+        cache_name="audit",
+        paid_cache_name="paid",
+    )
+    result = llm_router.classify([("test",)], task, lambda _: None, remote_catalog=llm_client.discover())
+    assert result == {"test": "dok"}
+    assert calls == ["gemini-decision-2", "nvidia/nemotron-3.5-decision-8b"]

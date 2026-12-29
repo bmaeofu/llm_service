@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Avior · LLM-Verwaltung</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <main>
+    <form id="login" method="post" autocomplete="off">
+      <h1>Avior · LLM-Verwaltung</h1>
+      <label>Admin-Passwort<input type="password" id="password" required autocomplete="off"></label>
+      <p role="alert" id="login-error"></p>
+      <button class="primary" disabled>Anmelden</button>
+      <noscript>Bitte JavaScript aktivieren.</noscript>
+    </form>
+    <div id="admin" hidden>
+      <header>
+        <div class="wrap row">
+          <h1>Avior · LLM-Verwaltung</h1>
+          <span id="revision"></span>
+          <button id="logout">Abmelden</button>
+        </div>
+        <nav class="wrap" aria-label="Konfiguration">
+          <button id="providers">Anbieter</button>
+          <button id="tasks">Aufgaben</button>
+          <button id="options">Optionen</button>
+        </nav>
+      </header>
+      <div class="wrap" id="workspace">
+        <section id="draft" class="row" hidden>
+          <div class="grow"><strong>Ersteinrichtung</strong>
+            <p>Noch keine Routen aktiv. Hinterlegen Sie API-Schlüssel oder deaktivieren Sie externe Modelle und Aufgaben ohne lokale Modelle.</p>
+          </div>
+          <button id="local">Nur lokal einrichten</button>
+        </section>
+        <section role="alert" id="errors" tabindex="-1" hidden></section>
+        <div id="split">
+          <aside id="list"></aside>
+          <section id="editor" aria-label="Bearbeiten" tabindex="-1"></section>
+        </div>
+      </div>
+      <footer>
+        <div class="wrap row">
+          <span id="status" class="grow" role="status"></span>
+          <button id="discard">Verwerfen</button>
+          <button id="apply" class="primary">Prüfen und übernehmen</button>
+        </div>
+      </footer>
+    </div>
+    <dialog id="create" aria-labelledby="dialog-title">
+      <form method="dialog" autocomplete="off">
+        <h2 id="dialog-title"></h2>
+        <div id="new-fields"></div>
+        <p id="dialog-error" role="alert"></p>
+        <div class="row"><button type="button" id="cancel">Abbrechen</button><button class="primary">Hinzufügen</button></div>
+      </form>
+    </dialog>
+  </main>
+</body>
+</html>
