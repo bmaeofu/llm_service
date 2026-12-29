@@ -13,7 +13,7 @@ from config_store import Store
 
 IP = '192.168.178.9'
 CIDR = '192.168.178.0/24'
-ORIGIN = f'https://{IP}:8644'
+ORIGIN = f'https://{IP}:10012'
 PASSWORD = 'Passwort-für-die-Tests'
 SECRET = 'SENTINEL-provider-secret-12345'
 
@@ -74,7 +74,7 @@ def test_public_shell_and_assets_only(client):
 def test_peer_host_origin_and_json_required(client, store):
     login = '/api/login'
     body = {'password': PASSWORD}
-    for headers in ({'Host': 'other:8644'}, {'Origin': 'http://192.168.178.9:8644'}, {'Origin': 'null'}):
+    for headers in ({'Host': 'other:10012'}, {'Origin': 'http://192.168.178.9:10012'}, {'Origin': 'null'}):
         assert client.post(login, headers=headers, json=body).status_code == 403
     with _client(client.app, '10.0.0.1') as outsider:
         assert outsider.post(login, headers={'X-Forwarded-For': IP}, json=body).status_code == 403
@@ -85,9 +85,9 @@ def test_peer_host_origin_and_json_required(client, store):
     assert client.post('/api/logout', json={}).status_code == 403
     assert client.post(login, json=body).status_code == 403
     local = admin.create_admin(store, '127.0.0.1', '127.0.0.0/8', PASSWORD)
-    with _client(local, '172.17.0.1', 'https://127.0.0.1:8644') as nat:
+    with _client(local, '172.17.0.1', 'https://127.0.0.1:10012') as nat:
         _login(nat)
-        assert nat.get('/api/config', headers={'Host': 'localhost:8644'}).status_code == 403
+        assert nat.get('/api/config', headers={'Host': 'localhost:10012'}).status_code == 403
 
 
 @pytest.mark.parametrize('ip,cidr,password', [

@@ -63,7 +63,7 @@ def create_admin(store: Store, ip: str, cidr: str, password: str) -> FastAPI:
     if len(password.strip()) < 16:
         raise ValueError('LLM_ADMIN_PASSWORD muss mindestens 16 Zeichen enthalten.')
     expected_password = password.encode()
-    host = f'{ip}:8644'
+    host = f'{ip}:10012'
     origin = f'https://{host}'
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
     # Only the event loop accesses these maps. Blocking SQLite writes use the worker pool.

@@ -66,7 +66,7 @@ async def serve(state: Path, private: Path):
         store, ip, os.environ.get("LLM_ADMIN_CIDR", "192.168.178.0/24"), os.environ["LLM_ADMIN_PASSWORD"]
     )
     cert_path, key_path, cert = certificate(private, ip)
-    print(f"Admin https://{ip}:8644 SHA-256 {cert.fingerprint(hashes.SHA256()).hex(':').upper()}", flush=True)
+    print(f"Admin https://{ip}:10012 SHA-256 {cert.fingerprint(hashes.SHA256()).hex(':').upper()}", flush=True)
     shared = dict(host="0.0.0.0", access_log=False, proxy_headers=False, timeout_graceful_shutdown=15)
     servers = [
         Listener(uvicorn.Config(app, port=8643, **shared)),
