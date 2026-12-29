@@ -1,6 +1,7 @@
 services:
   llm-service:
     build: .
+    pull_policy: build
     container_name: llm-service
     restart: unless-stopped
     user: "${PUID:-99}:${PGID:-100}"
