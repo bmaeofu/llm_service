@@ -43,6 +43,7 @@ class Route:
             typed=self.typed,
             timeout_seconds=timeout * len(self.binding.credentials) + 30,
             parallelism=len(set(self.binding.projects)),
+            max_tokens=params.max_tokens,
             max_output_tokens=params.max_output_tokens or params.num_ctx,
             allow_queries=self.binding.allow_queries,
             fallback=self.fallback,

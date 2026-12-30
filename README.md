@@ -14,6 +14,13 @@ One gateway for Avior Mediamanagement and Avior-Dedup. No media mount. Only trus
 
 ## Operation and recovery
 
+Plot comparisons use at most 100 output tokens per chat response, including
+fallbacks in `decision` and `plot_local`. This also applies to saved revisions
+after restart. Lower budgets can be set under **Aufgaben** → **Vorgaben der
+Aufgabe** or **Parameter des Schritts**. `/v1/tasks` reports the effective
+`max_tokens` and `max_output_tokens`. Typed Decisions return a probability;
+the limit does not apply to input tokens or total usage.
+
 The gateway rotates eligible credentials between distinct requests. A 429 cools the whole project for that endpoint/model; authentication failures skip that key. Project usage across clients persists in `/state/budgets.sqlite`. Independent Decision stages may overlap separate batches, never race the same item. Paid standby is separate from interactive chat. Enable it only if paid classification is intended.
 
 Settings and authenticated encrypted API keys live in `/state/routing.sqlite`. Back up that database consistently (stop the container or use SQLite backup) and separately protect `/private/master.key`. Whoever has both can decrypt the keys. A lost master key cannot be regenerated for existing data: restore the matching pair. A service restart unlocks automatically. Replace or disable credentials inside the provider editor. Changing origin requires re-entry of credentials.
