@@ -122,16 +122,16 @@ def test_unknown_and_unconfigured(client):
     assert client.post("/v1/chat/completions", json=body).status_code == 503
 
 
-def test_plot_budget_reaches_chat_fallbacks_but_not_other_tasks(client, config, monkeypatch):
+def test_output_budgets_are_independent_per_task_and_step(client, config, monkeypatch):
     tasks = {task.id: task for task in config.tasks}
     tasks["decision"].steps.append(Step(model_id="spark65"))
+    tasks["decision"].params = Params(max_tokens=500, max_output_tokens=700)
+    tasks["plot_local"].params = Params(max_tokens=200, max_output_tokens=300)
     tasks["plot_local"].steps[0].params = Params(max_tokens=40, max_output_tokens=80)
-    tasks["plot_local"].steps[1].params = Params(max_tokens=1500, max_output_tokens=3000)
-    tasks["regex"].params = Params(max_tokens=500)
     client.app.state.store.routes = bind(config)
     routes = {task["id"]: task["steps"] for task in client.get("/v1/tasks").json()["tasks"]}
     assert routes["decision"][0]["max_tokens"] is None
-    assert routes["regex"][0]["max_tokens"] == 500
+    assert routes["regex"][0]["max_tokens"] is None
     sent = []
 
     async def complete(body, settings, *, target):
@@ -141,8 +141,8 @@ def test_plot_budget_reaches_chat_fallbacks_but_not_other_tasks(client, config, 
     monkeypatch.setattr(service.chat_transport, "complete", complete)
     for route, start, cap in [
         (routes["plot_local"][0], 40, 80),
-        (routes["plot_local"][1], 100, 100),
-        (routes["decision"][-1], 100, 100),
+        (routes["plot_local"][1], 200, 300),
+        (routes["decision"][-1], 500, 700),
     ]:
         assert (route["max_tokens"], route["max_output_tokens"]) == (start, cap)
         body = dict(model=route["id"], messages=[{"role": "user", "content": "plot"}])
@@ -150,7 +150,7 @@ def test_plot_budget_reaches_chat_fallbacks_but_not_other_tasks(client, config, 
         assert client.post("/v1/chat/completions", json=dict(body, max_tokens=cap)).status_code == 200
         rejected = client.post("/v1/chat/completions", json=dict(body, max_tokens=cap + 1))
         assert rejected.status_code == 422 and rejected.json()["detail"]["limit"] == cap
-    assert sent == [40, 80, 100, 100, 100, 100]
+    assert sent == [40, 80, 200, 300, 500, 700]
 
 
 def test_custom_tasks_and_limits(client, config, monkeypatch):

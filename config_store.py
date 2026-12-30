@@ -12,7 +12,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
-from routing import PLOT_OUTPUT_LIMITS, Routes, RoutingConfig, compile_routes, starter_config
+from routing import Routes, RoutingConfig, compile_routes, starter_config
 
 
 class SecretUpdate(BaseModel):
@@ -195,8 +195,7 @@ class Store:
 
     def public(self) -> dict:
         (revision, _), config = self._current
-        return {'revision': revision, 'configured': revision != 0, 'config': config.model_dump(mode='json'),
-                'plot_output_limits': PLOT_OUTPUT_LIMITS}
+        return {'revision': revision, 'configured': revision != 0, 'config': config.model_dump(mode='json')}
 
     def apply(self, change: Apply) -> dict:
         with self._writer:

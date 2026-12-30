@@ -15,8 +15,6 @@ Name = Annotated[str, Field(min_length=1, max_length=128)]
 Temperature = Annotated[float, Field(ge=0, le=2)]
 BUILTINS = {"decision": "decision", "chat": "chat", "regex": "chat", "plot_local": "chat", "epg": "chat"}
 LOCAL = {"regex", "epg", "plot_local"}
-# Only chat steps generate plot text. Typed Decisions return a probability.
-PLOT_OUTPUT_LIMITS = dict.fromkeys(("decision", "plot_local"), 100)
 LAN = tuple(map(ip_network, ("192.168.0.0/16", "172.16.0.0/12", "10.0.0.0/8", "127.0.0.0/8")))
 
 
@@ -305,12 +303,6 @@ def compile_routes(config: RoutingConfig, secrets: dict[tuple[str, str], str]) -
             ):
                 raise ValueError(f"{task.id}: Modell {model.id} nicht zulässig")
             params = effective(ep.api, model, task.params, step.params)
-            if task.id in PLOT_OUTPUT_LIMITS and ep.api not in DECISION_PROTOCOLS:
-                # Apply after inheritance, including for previously saved revisions.
-                limit = PLOT_OUTPUT_LIMITS[task.id]
-                limit = min(limit, params.max_output_tokens or params.num_ctx or limit)
-                params.max_output_tokens = limit
-                params.max_tokens = min(params.max_tokens or limit, limit)
             if task.enabled and enabled:
                 allow = step.allow_queries if step.allow_queries is not None else index == 0
                 active.append(

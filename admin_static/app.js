@@ -629,7 +629,7 @@ function applicable(key, apis) {
   if (['num_ctx', 'keep_alive'].includes(key)) return apis.includes('ollama');
   return apis.some(api => !typed(api));
 }
-function effective(task, api, ...levels) {
+function effective(api, ...levels) {
   const values = {};
   for (const key of Object.keys(labels)) {
     if (!applicable(key, [api])) continue;
@@ -644,11 +644,6 @@ function effective(task, api, ...levels) {
   if (!typed(api)) {
     values.temperature ??= '0 (mit Werkzeugen 0,2)';
     values.max_temperature ??= 2;
-    const limit = saved.plot_output_limits[task.id];
-    if (limit) {
-      values.max_output_tokens = Math.min(limit, values.max_output_tokens ?? (Number(values.num_ctx) || limit));
-      values.max_tokens = Math.min(values.max_tokens ?? limit, values.max_output_tokens);
-    }
     values.max_tokens ??= values.max_output_tokens ?? 'Anbieterstandard';
     values.max_output_tokens ??= 'nicht gesetzt';
     values.reasoning ??= 'Anbieterstandard';
@@ -692,10 +687,6 @@ function editTask(task) {
   editor.append(heading, named(task), note(`Anfragetyp: ${kind}${localTasks.has(task.id) ? ' · Nur Ollama' : ''}`));
   const models = steps.map(modelFor);
   const apis = models.map(m => endpoint(m).api);
-  const limit = saved.plot_output_limits[task.id];
-  if (limit && apis.some(api => !typed(api))) {
-    editor.append(note(`Plotvergleich: maximal ${limit} Ausgabetoken pro Chat-Antwort. Niedrigere Vorgaben bleiben wirksam.`));
-  }
   editor.append(details('Vorgaben der Aufgabe',
     note('Leere Felder übernehmen den Modellwert. Schritte können diese Vorgaben ersetzen. Typisierte Fragen verwenden nur das Zeitlimit.'),
     parameters(task.params, apis)));
@@ -751,11 +742,11 @@ function editStep(task, step, index) {
     }));
   const description = note('');
   watch(() => {
-    const values = effective(task, api, step.params, task.params, model);
+    const values = effective(api, step.params, task.params, model);
     description.textContent = 'Wirksam: ' + Object.entries(values).map(([key, value]) => `${labels[key]}: ${value}`).join(' · ');
   });
   route.append(details('Parameter des Schritts',
-    parameters(step.params, [api], () => effective(task, api, task.params, model)), description), actions);
+    parameters(step.params, [api], () => effective(api, task.params, model)), description), actions);
   editor.append(group('step block', el('span', String(index + 1), 'order'), route));
 }
 function editOptions() {

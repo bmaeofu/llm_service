@@ -32,6 +32,16 @@ def test_first_run_requires_explicit_activation():
     assert routes.tasks["regex"][0].params.reasoning == "none"
 
 
+def test_plot_without_task_budget_inherits_only_model_settings():
+    cfg = local_config()
+    spark = next(model for model in cfg.models if model.id == "spark65")
+    spark.max_tokens = 250
+    spark.max_output_tokens = 400
+    a, b = compile_routes(cfg, {}).tasks["plot_local"]
+    assert (a.params.max_tokens, a.params.max_output_tokens) == (None, None)
+    assert (b.params.max_tokens, b.params.max_output_tokens) == (250, 400)
+
+
 def test_step_and_task_overrides_keep_zero():
     cfg = local_config()
     task = cfg.tasks[2]

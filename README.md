@@ -14,12 +14,12 @@ One gateway for Avior Mediamanagement and Avior-Dedup. No media mount. Only trus
 
 ## Operation and recovery
 
-Plot comparisons use at most 100 output tokens per chat response, including
-fallbacks in `decision` and `plot_local`. This also applies to saved revisions
-after restart. Lower budgets can be set under **Aufgaben** → **Vorgaben der
-Aufgabe** or **Parameter des Schritts**. `/v1/tasks` reports the effective
-`max_tokens` and `max_output_tokens`. Typed Decisions return a probability;
-the limit does not apply to input tokens or total usage.
+Set **Ausgabe (Token)** and **Ausgabelimit (Token)** per task under **Aufgaben**
+→ **Vorgaben der Aufgabe**. A step may override either value. Set both to 100
+for a fixed 100-token output budget on **Plot lokal** only. Empty fields
+inherit the model settings. There is no global plot token limit.
+`/v1/tasks` reports the effective `max_tokens` and `max_output_tokens` for
+each route. Typed Decisions return a probability, not generated text.
 
 The gateway rotates eligible credentials between distinct requests. A 429 cools the whole project for that endpoint/model; authentication failures skip that key. Project usage across clients persists in `/state/budgets.sqlite`. Independent Decision stages may overlap separate batches, never race the same item. Paid standby is separate from interactive chat. Enable it only if paid classification is intended.
 
